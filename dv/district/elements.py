@@ -28,17 +28,13 @@ class Space2D:
     A usable interior space within one storey.
     Geometry is abstract 2D cross-section geometry, not pygame geometry.
     """
-    id: str
-    building_id: str
-    storey_id: str
-
-    x: float
-    y: float
-    width: float
-    height: float
+    id: str | None = None
+    building_id: str | None = None
+    storey_id: str | None = None
 
     usage: UsageBlock | None = None
     label: str | None = None
+    represented_area: float = 0.0
     is_outdoor: bool = False
 
 
@@ -51,11 +47,6 @@ class VerticalBoundary2D:
     id: str
     building_id: str
     storey_id: str | None
-
-    x: float
-    y: float
-    width: float
-    height: float
 
     component_type: ComponentTypeKey
     label: str | None = None
@@ -72,11 +63,6 @@ class HorizontalBoundary2D:
     building_id: str
     storey_id: str | None
 
-    x: float
-    y: float
-    width: float
-    height: float
-
     component_type: ComponentTypeKey
     label: str | None = None
     is_thermal_envelope: bool = False
@@ -92,11 +78,6 @@ class Opening2D:
     building_id: str
     storey_id: str
 
-    x: float
-    y: float
-    width: float
-    height: float
-
     opening_type: Literal["window", "window_frame", "window_glazing"]
     label: str | None = None
 
@@ -110,12 +91,6 @@ class Equipment2D:
     id: str
     building_id: str
     storey_id: str | None
-
-    x: float
-    y: float
-    width: float
-    height: float
-
     equipment_type: str
     label: str | None = None
 
@@ -127,9 +102,6 @@ class Storey2D:
     """
     id: str
     building_id: str
-    index: int
-    y: float
-    height: float
     label: str | None = None
     is_basement: bool = False
     is_roof_level: bool = False
@@ -147,10 +119,8 @@ class Building2D:
     One building in the district cross-section.
     """
     id: str
-    x: float
-    width: float
     label: str | None = None
-
+    usages: list[UsageBlock] = field(default_factory=list)
     storeys: list[Storey2D] = field(default_factory=list)
 
     def above_ground_storeys(self) -> list[Storey2D]:
@@ -165,7 +135,7 @@ class GroundProfile2D:
     """
     Optional ground/terrain line or slab-contact reference.
     """
-    y: float
+    tiles: int | None = None
     label: str | None = None
 
 

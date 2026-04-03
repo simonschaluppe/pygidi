@@ -1,195 +1,167 @@
-import math
+import logging
+
 import pexl.utils.excel as pexl
 
+from .layouts import evenly_distributed
 from .district_views import DistrictSection2D
-from .elements import (
-    Building2D,
-    Storey2D,
-    Space2D,
-    UsageBlock,
-    GroundProfile2D,
-)
+from .elements import Building2D, GroundProfile2D, Space2D, Storey2D
+
+
+log = logging.getLogger(__name__)
 
 
 def get(x, default=0):
+    """Return x unless it is None, otherwise return default."""
     return x if x is not None else default
 
 
 class SectionBuilder:
     """
-    Converts Scenario -> DistrictSection2D
+    Build a semantic 2D district section from a Scenario.
 
-    Supported layout options:
-    - "even_distribution"
-    - "cooled_uncooled_split"
+    Pipeline:
+    1) layout(...) → assign usage blocks to buildings
+    2) make_spaces_for_building(...) → discretize usage areas into visible spaces
+    3) distribute_spaces_to_storeys(...) → assign spaces to storeys
+
+    Result is a DistrictSection2D that is independent of rendering.
     """
 
     def build(
         self,
         scenario: pexl.Scenario,
+        layout=evenly_distributed,
         tile_size_in_m2: float = 60,
-        layout_option: str = "even_distribution",
     ) -> DistrictSection2D:
-        v = scenario.v
+        """
+        Construct a DistrictSection2D from a Scenario.
 
-        tilesize = tile_size_in_m2
-        plot_size = get(v.plot_area, 1000)
-        nfa_total = get(v.NFA_total, 0)
-        storeys_count = int(get(v.storey_count_avg, 1))
-        slab = get(v.rh_ceiling, 0.4)
+        Args:
+            scenario: Source scenario containing usages and global parameters.
+            layout: Function mapping scenario → list[Building2D] with usage blocks assigned.
+            tile_size_in_m2: Area represented by one Space2D (visual discretization unit).
 
-        layout = self._build_layout(
-            scenario=scenario,
-            usage_list=scenario.usages,
-            layout_option=layout_option,
-        )
+        Returns:
+            DistrictSection2D with buildings, storeys, spaces, and ground profile.
+        """
+        buildings = layout(scenario)
+        n_storeys = max(1, round(get(scenario.v.storey_count_avg, 1)))
 
-        buildings_count = len(layout)
-
-        plot_tiles = plot_size / tilesize if tilesize else 1
-
-        tiles_per_building = max(1, round(nfa_total / tilesize / buildings_count / storeys_count))
-
-        raw_gap = round((plot_tiles - (tiles_per_building * buildings_count)) / (buildings_count + 1))
-        gap = max(1, raw_gap)
-
-        buildings: list[Building2D] = []
-
-        for b, building_usages in enumerate(layout):
-            building_id = f"b_{b}"
-            xb = gap + b * (tiles_per_building + gap)
-
-            building_width = tiles_per_building * tilesize
-            building = Building2D(
-                id=building_id,
-                x=xb * tilesize,
-                width=building_width,
-                label=self._building_label(layout_option, b),
+        for building in buildings:
+            distribute_spaces_to_storeys(
+                building,
+                make_spaces_for_building(building, tile_size_in_m2),
+                n_storeys,
             )
-
-            usage_iter = iter(building_usages)
-            current_usage = next(usage_iter, None)
-            remaining_area = current_usage.area if current_usage else 0
-
-            y = 0.0
-
-            for s in range(storeys_count):
-                room_height = current_usage.room_height if current_usage else get(v.rh_avg, 3.0)
-                storey_height = room_height + slab
-
-                storey_id = f"{building_id}_s_{s}"
-                storey = Storey2D(
-                    id=storey_id,
-                    building_id=building_id,
-                    index=s,
-                    y=y,
-                    height=storey_height,
-                    label=f"Storey {s + 1}",
-                    is_basement=False,
-                    is_roof_level=(s == storeys_count - 1),
-                )
-
-                for x in range(tiles_per_building):
-                    while current_usage and remaining_area <= 0:
-                        current_usage = next(usage_iter, None)
-                        if current_usage is not None:
-                            remaining_area = current_usage.area
-                            room_height = current_usage.room_height
-                            storey.height = room_height + slab
-
-                    if current_usage is None:
-                        continue
-
-                    wx = (x + xb) * tilesize
-                    wy = y
-                    w = tilesize
-                    h = current_usage.room_height
-
-                    label = current_usage.key
-                    if getattr(current_usage, "cooled", None) is True:
-                        label += " (cooled)"
-                    elif getattr(current_usage, "cooled", None) is False:
-                        label += " (uncooled)"
-
-                    space = Space2D(
-                        id=f"{storey_id}_x_{x}",
-                        building_id=building_id,
-                        storey_id=storey_id,
-                        x=wx,
-                        y=wy,
-                        width=w,
-                        height=h,
-                        usage=current_usage,
-                        label=label,
-                        is_outdoor=False,
-                    )
-                    storey.spaces.append(space)
-                    remaining_area -= tilesize
-
-                building.storeys.append(storey)
-                y += storey.height
-
-            buildings.append(building)
 
         return DistrictSection2D(
             buildings=buildings,
-            ground=GroundProfile2D(y=0, label="Ground"),
+            ground=GroundProfile2D(
+                tiles=max(1, round(get(scenario.v.plot_area, 0) / tile_size_in_m2)),
+                label="Ground",
+            ),
         )
 
-    def _build_layout(self, scenario, usage_list, layout_option: str) -> list[list[UsageBlock]]:
-        if layout_option == "even_distribution":
-            buildings_count = int(get(scenario.v.building_count, 1))
-            if buildings_count < 1:
-                buildings_count = 1
 
-            layout = [[] for _ in range(buildings_count)]
+def allocate_spaces_to_usages(usages, n_total_spaces: int) -> list[int]:
+    """
+    Allocate a fixed number of discrete spaces across usage blocks.
 
-            for usage in usage_list:
-                for i in range(buildings_count):
-                    layout[i].append(
-                        UsageBlock(
-                            key=usage.key,
-                            area=usage.area / buildings_count,
-                            room_height=usage.room_height,
-                            cooled=True,
-                        )
-                    )
+    Rules:
+    - Each usage with area > 0 receives at least one space.
+    - Remaining spaces are distributed proportionally by area.
+    - Largest remainder method ensures exact total match.
 
-            return layout
+    Args:
+        usages: Iterable of UsageBlock-like objects with `.area`.
+        n_total_spaces: Total number of spaces to distribute.
 
-        if layout_option == "cooled_uncooled_split":
-            layout = [[], []]  # [uncooled, cooled]
+    Returns:
+        List of integer counts aligned with input order.
+    """
+    counts = [0] * len(usages)
+    positive = [(i, u) for i, u in enumerate(usages) if u.area > 0]
 
-            for usage in usage_list:
-                cool_share = get(usage.cool_share, 0)
-                cooled_area = usage.area * cool_share / 100
-                uncooled_area = usage.area - cooled_area
+    if not positive:
+        return counts
 
-                if uncooled_area > 0:
-                    layout[0].append(
-                        UsageBlock(
-                            key=usage.key,
-                            area=uncooled_area,
-                            room_height=usage.room_height,
-                            cooled=False,
-                        )
-                    )
+    n_total_spaces = max(n_total_spaces, len(positive))
+    total_area = sum(u.area for _, u in positive)
 
-                if cooled_area > 0:
-                    layout[1].append(
-                        UsageBlock(
-                            key=usage.key,
-                            area=cooled_area,
-                            room_height=usage.room_height,
-                            cooled=True,
-                        )
-                    )
+    for i, _ in positive:
+        counts[i] = 1
 
-            return layout
+    remainders = []
+    for i, u in positive:
+        share = (n_total_spaces - len(positive)) * u.area / total_area
+        whole = int(share)
+        counts[i] += whole
+        remainders.append((i, share - whole))
 
-        raise ValueError(f"Unknown layout_option: {layout_option}")
+    for i, _ in sorted(remainders, key=lambda x: x[1], reverse=True)[: n_total_spaces - sum(counts)]:
+        counts[i] += 1
 
-    def _building_label(self, layout_option: str, index: int) -> str:
-        if layout_option == "cooled_uncooled_split":
-            return "Uncooled" if index == 0 else "Cooled"
-        return f"Building {index + 1}"
+    return counts
+
+
+def make_spaces_for_building(building: Building2D, tile_size_in_m2: float) -> list[Space2D]:
+    """
+    Convert building usage blocks into discrete Space2D objects.
+    - Total number of spaces is derived from total usage area.
+    - Each usage receives ≥1 space if area > 0.
+    - Each space represents an equal share of its usage block.
+    """
+    counts = allocate_spaces_to_usages(
+        building.usages,
+        max(1, round(sum(block.area for block in building.usages) / tile_size_in_m2)),
+    )
+
+    spaces: list[Space2D] = []
+    for block, count in zip(building.usages, counts):
+        spaces.extend(
+            Space2D(
+                id=f"{building.id}_space_{len(spaces) + i}",
+                building_id=building.id,
+                usage=block,
+                label=block.key,
+                represented_area=block.area / count,
+            )
+            for i in range(count)
+        )
+    return spaces
+
+
+def distribute_spaces_to_storeys(
+    building: Building2D,
+    spaces: list[Space2D],
+    n_storeys: int,
+) -> None:
+    """
+    Distribute a list of spaces evenly across storeys.
+
+    Spaces are assigned in order:
+    - Each storey gets ⌊n/k⌋ spaces
+    - First (n % k) storeys receive one extra space
+
+    Args:
+        building: Target building to populate with storeys.
+        spaces: Ordered list of Space2D objects.
+        n_storeys: Number of storeys to create (minimum 1).
+
+    Side effects:
+        Appends Storey2D instances with assigned spaces to building.storeys.
+    """
+    n_storeys = max(1, n_storeys)
+    start = 0
+
+    for s in range(n_storeys):
+        stop = start + len(spaces) // n_storeys + (1 if s < len(spaces) % n_storeys else 0)
+        building.storeys.append(
+            Storey2D(
+                id=f"{building.id}_s{s}",
+                building_id=building.id,
+                label=f"Storey {s}",
+                spaces=spaces[start:stop],
+            )
+        )
+        start = stop

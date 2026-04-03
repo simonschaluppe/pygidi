@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
+import pexl.utils.excel as pexl
+
 from .elements import (
     Building2D,
     Storey2D,
@@ -23,7 +25,6 @@ class DistrictSection2D:
     - schematic diagrams
     - later geometric view generation
     """
-
     buildings: list[Building2D] = field(default_factory=list)
     ground: GroundProfile2D | None = None
 
@@ -89,58 +90,119 @@ class DistrictSection2D:
         return result
     
     def __repr__(self) -> str:
-        lines = []
-
-        sym = {
-            "residential": "R",
-            "office": "C",
-            "schoolprim": "e",
-            "schoolsec": "E",
-            "retailfood": "F",
-            "retailother": "S",
-            "other": "H",
-        }
-
         if not self.buildings:
             return "<empty DistrictSection2D>"
 
+        lines = ["DistrictSection2D", ""]
+
+        sym = {
+            "residential": "R",
+            "office": "c",
+            "schoolprim": "P",
+            "schoolsec": "S",
+            "retailfood": "F",
+            "retailother": "T",
+            "other": " o",
+        }
+
+        # --- configurable characters / scaling ---------------------------------
+        total_width_chars = 100   # target total width of the printed plot in characters
+        wall_vertical = "|"
+        wall_horizontal = "-"
+        wall_corner = "+"
+        ground_char = "#"
+
+        # --- helpers ------------------------------------------------------------
+        def building_footprint_width(b) -> int:
+            """Width of the building footprint in plot tiles."""
+            if b.storeys:
+                return len(b.storeys[0].spaces)
+            return 0
+
+        def scale_pos(x: int, src_width: int, dst_width: int) -> int:
+            """Map a tile coordinate x from src_width to dst_width."""
+            if src_width <= 0:
+                return 0
+            return round(x * dst_width / src_width)
+
+        # --- plot / building widths --------------------------------------------
+        plot_width_tiles = max(1, int(self.ground.tiles))
+        plot_width_chars = max(10, total_width_chars - 2)  # leave room for outer box chars
         max_storeys = max(len(b.storeys) for b in self.buildings)
 
-        # iterate storeys top → bottom
+        footprints_tiles = [building_footprint_width(b) for b in self.buildings]
+        total_building_width_tiles = sum(footprints_tiles)
+
+        n_buildings = len(self.buildings)
+        n_gaps = n_buildings + 1
+        free_width_tiles = max(0, plot_width_tiles - total_building_width_tiles)
+
+        base_gap, remainder = divmod(free_width_tiles, n_gaps)
+        gaps_tiles = [base_gap + (1 if i < remainder else 0) for i in range(n_gaps)]
+
+        starts_tiles = []
+        x = gaps_tiles[0]
+        for i, fp in enumerate(footprints_tiles):
+            starts_tiles.append(x)
+            x += fp + gaps_tiles[i + 1]
+
+        canvas_width = total_width_chars
+
+        # --- render storeys top -> bottom --------------------------------------
         for s in reversed(range(max_storeys)):
-            row_parts = []
-            sep_parts = []
+            sep = [" "] * canvas_width
+            row = [" "] * canvas_width
 
-            for b in self.buildings:
-                if s < len(b.storeys):
-                    storey = b.storeys[s]
+            for b_idx, b in enumerate(self.buildings):
+                if s >= len(b.storeys):
+                    continue
 
-                    cells = []
-                    for space in storey.spaces:
-                        if space.usage:
-                            cells.append(sym.get(space.usage.key, "?"))
-                        else:
-                            cells.append(" ")
+                storey = b.storeys[s]
+                cells = [
+                    sym.get(space.usage.key, "?") if space.usage else " "
+                    for space in storey.spaces
+                ]
 
-                    row_parts.append("|" + "".join(cells) + "|")
-                    sep_parts.append("+" + "-" * len(cells) + "+")
-                else:
-                    # building has fewer storeys → empty slot
-                    row_parts.append("   ")
-                    sep_parts.append("   ")
+                storey_width_tiles = len(cells)
+                footprint_tiles = footprints_tiles[b_idx]
 
-            lines.append(" ".join(row_parts))
-            lines.append(" ".join(sep_parts))
+                # center narrower storeys on the building footprint in tile space
+                inner_x_tiles = starts_tiles[b_idx] + max(0, (footprint_tiles - storey_width_tiles) // 2)
 
-        # --- ground line ---
-        total_width = sum(
-            (len(b.storeys[0].spaces) if b.storeys else 0) + 2
-            for b in self.buildings
-        ) + (len(self.buildings) - 1)
+                # scale footprint and storey position into character space
+                left_inner = scale_pos(inner_x_tiles, plot_width_tiles, plot_width_chars)
+                right_inner = scale_pos(inner_x_tiles + storey_width_tiles, plot_width_tiles, plot_width_chars)
 
-        lines = list(reversed(lines))
+                # ensure at least 1 character of interior if the storey exists
+                if right_inner <= left_inner:
+                    right_inner = left_inner + 1
 
-        lines.append("=" * max(3, total_width))
-        lines.append("GROUND")
+                left = max(0, min(canvas_width - 1, left_inner))
+                right = max(0, min(canvas_width - 1, right_inner + 1))
+
+                # top / bottom border line
+                sep[left] = wall_corner
+                for j in range(left + 1, right):
+                    sep[j] = wall_horizontal
+                if right < canvas_width:
+                    sep[right] = wall_corner
+
+                # content line
+                row[left] = wall_vertical
+                interior_width = max(1, right - left - 1)
+
+                for j in range(interior_width):
+                    cell_idx = min(len(cells) - 1, j * len(cells) // interior_width) if cells else 0
+                    row[left + 1 + j] = cells[cell_idx] if cells else " "
+
+                if right < canvas_width:
+                    row[right] = wall_vertical
+
+            lines.append("".join(sep))
+            lines.append("".join(row))
+
+        # --- ground line --------------------------------------------------------
+        lines.append(ground_char * canvas_width)
+        lines.append("GROUND".ljust(canvas_width))
 
         return "\n".join(lines)

@@ -1,7 +1,7 @@
 
 from .camera import Camera2D
 from .interaction import InteractionManager
-from .render.renderer import SceneRenderer
+from .render.scene_renderer import SceneRenderer
 
 class Scene:
     def __init__(self, app):
