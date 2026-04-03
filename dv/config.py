@@ -1,0 +1,1 @@
+screen_resolution = (800, 600)

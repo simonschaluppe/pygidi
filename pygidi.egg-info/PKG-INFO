@@ -1,0 +1,11 @@
+Metadata-Version: 2.4
+Name: pygidi
+Version: 0.1.0
+Summary: Lightweight pygame-based rendering and interaction toolkit
+Author-email: Simon Schneider <your@email.com>
+Requires-Python: >=3.11
+Requires-Dist: pygame>=2.5
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
+Requires-Dist: black; extra == "dev"
+Requires-Dist: ruff; extra == "dev"

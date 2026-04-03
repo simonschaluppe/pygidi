@@ -1,0 +1,26 @@
+[project]
+name = "pygidi"
+version = "0.1.0"
+description = "Lightweight pygame-based rendering and interaction toolkit"
+authors = [
+    { name = "Simon Schneider", email = "your@email.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "pygame>=2.5"
+]
+
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pygidi*"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "black",
+    "ruff"
+]
