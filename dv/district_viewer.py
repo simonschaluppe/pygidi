@@ -7,7 +7,7 @@ from pexl.utils.excel import read_project
 
 from pygidi.app import App
 
-from demo_scene import DemoScene
+from dv.scenes.demo_scene import DemoScene
 
 
 def main():
